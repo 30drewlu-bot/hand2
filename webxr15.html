@@ -1,213 +1,327 @@
-
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-<title>Jenga Game</title>
-<style>
-body {
-  background: #202938;
-  font-family: Arial, sans-serif;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 100vh;
-  margin: 0;
-}
-
-.game-frame {
-  width: 420px;
-  min-height: 600px;
-  background: #f3e1c2;
-  border: 8px solid #9b632e;
-  border-radius: 18px;
-  text-align: center;
-  padding: 15px;
-  box-shadow: 0 10px 30px #0008;
-}
-
-h1 {
-  color: #70431f;
-}
-
-#tower {
-  display: flex;
-  flex-direction: column-reverse;
-  align-items: center;
-  justify-content: flex-start;
-  height: 390px;
-  margin: 15px auto;
-  overflow: hidden;
-}
-
-.layer {
-  display: flex;
-  justify-content: center;
-  width: 180px;
-  height: 23px;
-}
-
-.block {
-  width: 58px;
-  height: 20px;
-  margin: 1px;
-  background: linear-gradient(#e6b66f, #b87935);
-  border: 1px solid #86501f;
-  border-radius: 3px;
-  cursor: pointer;
-  box-shadow: 0 2px 2px #75451d;
-}
-
-.block:hover {
-  filter: brightness(1.2);
-  transform: translateY(-2px);
-}
-
-.vertical .block {
-  width: 58px;
-}
-
-.horizontal .block {
-  width: 58px;
-}
-
-button {
-  padding: 12px 20px;
-  border: none;
-  border-radius: 8px;
-  background: #8c5427;
-  color: white;
-  font-size: 16px;
-  cursor: pointer;
-  margin: 8px;
-}
-
-button:hover {
-  background: #623819;
-}
-
-#message {
-  color: #70431f;
-  font-weight: bold;
-}
-
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Physics Jenga</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background-color: #1e1e24;
+      font-family: system-ui, -apple-system, sans-serif;
+      user-select: none;
+    }
+    #ui {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      color: #f4f4f6;
+      background: rgba(0, 0, 0, 0.55);
+      padding: 14px 18px;
+      border-radius: 10px;
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      letter-spacing: 0.5px;
+    }
+    p {
+      margin: 4px 0;
+      font-size: 13px;
+      color: #cccccc;
+    }
+    button {
+      margin-top: 10px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e1e24;
+      background: #e6b87d;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    button:hover {
+      background: #f2ca94;
+    }
+  </style>
+  <!-- Import Map for Three.js and Cannon-es -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+        "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+      }
+    }
+  </script>
 </head>
-
 <body>
+  <div id="ui">
+    <h1>3D Jenga</h1>
+    <p><strong>Left-Click + Drag:</strong> Pull/push a block</p>
+    <p><strong>Right-Click + Drag:</strong> Rotate camera</p>
+    <p><strong>Scroll:</strong> Zoom</p>
+    <button id="resetBtn">Reset Tower (R)</button>
+  </div>
 
-<div class="game-frame">
-  <h1>🪵 JENGA</h1>
-  <p>Remove a block and stack it on top!</p>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import * as CANNON from 'cannon-es';
 
-  <h3>Score: <span id="score">0</span></h3>
+    // --- 1. SCENE & RENDERER SETUP ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1e1e24);
 
-  <div id="tower"></div>
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(10, 12, 14);
 
-  <p id="message">Choose a block to begin!</p>
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
 
-  <button onclick="restart()">Restart Game</button>
-</div>
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(0, 5, 0);
+    // Use Right-Click to rotate so Left-Click is reserved for grabbing blocks
+    controls.mouseButtons = {
+      LEFT: null,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE
+    };
 
-<script>
-const tower = document.getElementById("tower");
-const scoreDisplay = document.getElementById("score");
-const message = document.getElementById("message");
+    // --- 2. LIGHTING ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
+    scene.add(ambientLight);
 
-let score = 0;
-let layers = 12;
-let gameOver = false;
-let selectedBlock = false;
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 50;
+    const d = 12;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    scene.add(dirLight);
 
-function createTower() {
-  tower.innerHTML = "";
+    // --- 3. PHYSICS WORLD ---
+    const world = new CANNON.World();
+    world.gravity.set(0, -15, 0);
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.allowSleep = true;
 
-  for (let i = 0; i < layers; i++) {
-    let layer = document.createElement("div");
-    layer.className =
-      "layer " + (i % 2 === 0 ? "horizontal" : "vertical");
+    // Wood-to-wood friction & bounce
+    const woodMaterial = new CANNON.Material('wood');
+    const woodContact = new CANNON.ContactMaterial(woodMaterial, woodMaterial, {
+      friction: 0.35,
+      restitution: 0.05
+    });
+    world.addContactMaterial(woodContact);
 
-    for (let j = 0; j < 3; j++) {
-      let block = document.createElement("div");
-      block.className = "block";
+    // Table / Ground
+    const groundGeo = new THREE.BoxGeometry(30, 1, 30);
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x2b2d38, roughness: 0.8 });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.position.y = -0.5;
+    groundMesh.receiveShadow = true;
+    scene.add(groundMesh);
 
-      block.onclick = function() {
-        removeBlock(block, layer);
-      };
+    const groundBody = new CANNON.Body({
+      mass: 0,
+      material: woodMaterial,
+      shape: new CANNON.Box(new CANNON.Vec3(15, 0.5, 15))
+    });
+    groundBody.position.set(0, -0.5, 0);
+    world.addBody(groundBody);
 
-      layer.appendChild(block);
+    // --- 4. JENGA TOWER BUILDER ---
+    // Standard Jenga ratio: Length = 3 * Width, Height = 0.6 * Width
+    const BLOCK_W = 1.0;
+    const BLOCK_H = 0.6;
+    const BLOCK_L = 3.0;
+    const LAYERS = 18;
+
+    const blocks = []; // Stores { mesh, body }
+    const blockGeo = new THREE.BoxGeometry(BLOCK_W, BLOCK_H, BLOCK_L);
+    const blockShape = new CANNON.Box(new CANNON.Vec3(BLOCK_W / 2, BLOCK_H / 2, BLOCK_L / 2));
+
+    // Subtle wood grain color variations
+    const woodColors = [0xdba86c, 0xd49e61, 0xe0b279, 0xcf9757];
+
+    function buildTower() {
+      // Clear existing blocks
+      for (const b of blocks) {
+        scene.remove(b.mesh);
+        world.removeBody(b.body);
+      }
+      blocks.length = 0;
+
+      for (let layer = 0; layer < LAYERS; layer++) {
+        const isEven = layer % 2 === 0;
+        const y = (layer + 0.5) * BLOCK_H;
+
+        for (let i = -1; i <= 1; i++) {
+          const offset = i * (BLOCK_W + 0.02); // Tiny gap prevents initial physics jitter
+          const color = woodColors[Math.floor(Math.random() * woodColors.length)];
+          const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.65 });
+
+          const mesh = new THREE.Mesh(blockGeo, mat);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+
+          const body = new CANNON.Body({
+            mass: 0.5,
+            material: woodMaterial,
+            shape: blockShape,
+            linearDamping: 0.1,
+            angularDamping: 0.1
+          });
+
+          if (isEven) {
+            body.position.set(offset, y, 0);
+          } else {
+            body.position.set(0, y, offset);
+            body.quaternion.setFromEuler(0, Math.PI / 2, 0);
+          }
+
+          mesh.position.copy(body.position);
+          mesh.quaternion.copy(body.quaternion);
+
+          scene.add(mesh);
+          world.addBody(body);
+          blocks.push({ mesh, body });
+        }
+      }
     }
 
-    tower.appendChild(layer);
-  }
-}
+    buildTower();
 
-function removeBlock(block, layer) {
-  if (gameOver) return;
+    // --- 5. MOUSE DRAG INTERACTION (PHYSICS CONSTRAINT) ---
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    const dragPlane = new THREE.Plane();
+    const intersection = new THREE.Vector3();
 
-  if (selectedBlock) {
-    message.innerText = "Place your previous block first!";
-    return;
-  }
+    // Invisible physics anchor controlled by the mouse
+    const jointBody = new CANNON.Body({ mass: 0 });
+    jointBody.collisionFilterGroup = 0;
+    jointBody.collisionFilterMask = 0;
+    world.addBody(jointBody);
 
-  if (tower.children.length <= 3) {
-    message.innerText = "Game over! Tower is too short.";
-    gameOver = true;
-    return;
-  }
+    let mouseConstraint = null;
+    let selectedMesh = null;
 
-  let remaining = layer.querySelectorAll(".block").length;
+    function getPointerCoords(event) {
+      mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+      mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+    }
 
-  if (remaining <= 1) {
-    message.innerText = "You cannot remove the last block!";
-    return;
-  }
+    window.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return; // Left click only
+      getPointerCoords(e);
 
-  block.remove();
-  selectedBlock = true;
+      raycaster.setFromCamera(mouse, camera);
+      const meshes = blocks.map(b => b.mesh);
+      const hits = raycaster.intersectObjects(meshes);
 
-  score++;
-  scoreDisplay.innerText = score;
+      if (hits.length > 0) {
+        const hit = hits[0];
+        selectedMesh = hit.object;
+        selectedMesh.material.emissive.setHex(0x332211);
 
-  message.innerText = "Now click the top to stack your block!";
-}
+        const blockObj = blocks.find(b => b.mesh === selectedMesh);
+        const body = blockObj.body;
 
-tower.onclick = function(e) {
-  if (!selectedBlock || gameOver) return;
+        // Wake up tower so physics responds immediately
+        blocks.forEach(b => b.body.wakeUp());
 
-  if (e.target.closest(".block")) return;
+        // Create a horizontal drag plane at the click height
+        dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), hit.point);
 
-  let layer = document.createElement("div");
-  layer.className = "layer horizontal";
+        // Position the mouse anchor at the exact click point
+        jointBody.position.copy(hit.point);
 
-  for (let i = 0; i < 3; i++) {
-    let block = document.createElement("div");
-    block.className = "block";
-    block.onclick = function() {
-      removeBlock(block, layer);
-    };
-    layer.appendChild(block);
-  }
+        // Convert world click point to the block's local coordinates
+        const localPivot = new CANNON.Vec3();
+        body.pointToLocalFrame(new CANNON.Vec3(hit.point.x, hit.point.y, hit.point.z), localPivot);
 
-  tower.appendChild(layer);
-  selectedBlock = false;
+        mouseConstraint = new CANNON.PointToPointConstraint(
+          body,
+          localPivot,
+          jointBody,
+          new CANNON.Vec3(0, 0, 0),
+          12 // Max pulling force
+        );
+        world.addConstraint(mouseConstraint);
+      }
+    });
 
-  message.innerText = "Nice move! Keep playing!";
-};
+    window.addEventListener('pointermove', (e) => {
+      if (!mouseConstraint) return;
+      getPointerCoords(e);
+      raycaster.setFromCamera(mouse, camera);
 
-function restart() {
-  score = 0;
-  gameOver = false;
-  selectedBlock = false;
-  layers = 12;
+      if (raycaster.ray.intersectPlane(dragPlane, intersection)) {
+        jointBody.position.set(intersection.x, intersection.y, intersection.z);
+      }
+    });
 
-  scoreDisplay.innerText = score;
-  message.innerText = "Choose a block to begin!";
+    function releaseBlock() {
+      if (mouseConstraint) {
+        world.removeConstraint(mouseConstraint);
+        mouseConstraint = null;
+      }
+      if (selectedMesh) {
+        selectedMesh.material.emissive.setHex(0x000000);
+        selectedMesh = null;
+      }
+    }
 
-  createTower();
-}
+    window.addEventListener('pointerup', releaseBlock);
 
-createTower();
-</script>
+    // --- 6. RESET & RESIZE HANDLERS ---
+    document.getElementById('resetBtn').addEventListener('click', buildTower);
+    window.addEventListener('keydown', (e) => {
+      if (e.key.toLowerCase() === 'r') buildTower();
+    });
 
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // --- 7. ANIMATION LOOP ---
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const dt = Math.min(clock.getDelta(), 0.1);
+      // Step physics at 60Hz with substeps for tower stability
+      world.step(1 / 60, dt, 5);
+
+      for (const b of blocks) {
+        b.mesh.position.copy(b.body.position);
+        b.mesh.quaternion.copy(b.body.quaternion);
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
 </body>
 </html>
