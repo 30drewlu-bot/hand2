@@ -49,7 +49,6 @@
       background: #f2ca94;
     }
   </style>
-  <!-- Import Map for Three.js and Cannon-es -->
   <script type="importmap">
     {
       "imports": {
@@ -90,7 +89,6 @@
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.target.set(0, 5, 0);
-    // Use Right-Click to rotate so Left-Click is reserved for grabbing blocks
     controls.mouseButtons = {
       LEFT: null,
       MIDDLE: THREE.MOUSE.DOLLY,
@@ -115,17 +113,27 @@
     dirLight.shadow.camera.bottom = -d;
     scene.add(dirLight);
 
-    // --- 3. PHYSICS WORLD ---
+    // --- 3. STABILIZED PHYSICS WORLD ---
     const world = new CANNON.World();
-    world.gravity.set(0, -15, 0);
+    world.gravity.set(0, -12, 0);
     world.broadphase = new CANNON.SAPBroadphase(world);
     world.allowSleep = true;
 
-    // Wood-to-wood friction & bounce
+    // More solver iterations + stiffer contacts prevent tall stacks from sinking/jittering
+    const solver = new CANNON.GSSolver();
+    solver.iterations = 25;
+    solver.tolerance = 0.0005;
+    world.solver = solver;
+
+    world.defaultContactMaterial.contactEquationStiffness = 1e7;
+    world.defaultContactMaterial.contactEquationRelaxation = 3;
+
     const woodMaterial = new CANNON.Material('wood');
     const woodContact = new CANNON.ContactMaterial(woodMaterial, woodMaterial, {
-      friction: 0.35,
-      restitution: 0.05
+      friction: 0.45,
+      restitution: 0.0,
+      contactEquationStiffness: 1e7,
+      contactEquationRelaxation: 3
     });
     world.addContactMaterial(woodContact);
 
@@ -146,21 +154,31 @@
     world.addBody(groundBody);
 
     // --- 4. JENGA TOWER BUILDER ---
-    // Standard Jenga ratio: Length = 3 * Width, Height = 0.6 * Width
     const BLOCK_W = 1.0;
     const BLOCK_H = 0.6;
     const BLOCK_L = 3.0;
     const LAYERS = 18;
 
-    const blocks = []; // Stores { mesh, body }
+    const blocks = [];
     const blockGeo = new THREE.BoxGeometry(BLOCK_W, BLOCK_H, BLOCK_L);
     const blockShape = new CANNON.Box(new CANNON.Vec3(BLOCK_W / 2, BLOCK_H / 2, BLOCK_L / 2));
-
-    // Subtle wood grain color variations
     const woodColors = [0xdba86c, 0xd49e61, 0xe0b279, 0xcf9757];
 
+    function settleTower() {
+      // Run pre-steps so blocks settle cleanly onto each other before rendering
+      for (let i = 0; i < 45; i++) {
+        world.step(1 / 60, 1 / 60, 4);
+      }
+      for (const b of blocks) {
+        b.body.velocity.set(0, 0, 0);
+        b.body.angularVelocity.set(0, 0, 0);
+        b.body.sleep();
+        b.mesh.position.copy(b.body.position);
+        b.mesh.quaternion.copy(b.body.quaternion);
+      }
+    }
+
     function buildTower() {
-      // Clear existing blocks
       for (const b of blocks) {
         scene.remove(b.mesh);
         world.removeBody(b.body);
@@ -169,10 +187,11 @@
 
       for (let layer = 0; layer < LAYERS; layer++) {
         const isEven = layer % 2 === 0;
-        const y = (layer + 0.5) * BLOCK_H;
+        // Slight vertical clearance (0.004) prevents overlap spikes on spawn
+        const y = layer * (BLOCK_H + 0.004) + BLOCK_H / 2;
 
         for (let i = -1; i <= 1; i++) {
-          const offset = i * (BLOCK_W + 0.02); // Tiny gap prevents initial physics jitter
+          const offset = i * (BLOCK_W + 0.005);
           const color = woodColors[Math.floor(Math.random() * woodColors.length)];
           const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.65 });
 
@@ -184,8 +203,10 @@
             mass: 0.5,
             material: woodMaterial,
             shape: blockShape,
-            linearDamping: 0.1,
-            angularDamping: 0.1
+            linearDamping: 0.25,
+            angularDamping: 0.35,
+            sleepSpeedLimit: 0.15,
+            sleepTimeLimit: 0.4
           });
 
           if (isEven) {
@@ -203,17 +224,18 @@
           blocks.push({ mesh, body });
         }
       }
+
+      settleTower();
     }
 
     buildTower();
 
-    // --- 5. MOUSE DRAG INTERACTION (PHYSICS CONSTRAINT) ---
+    // --- 5. MOUSE DRAG INTERACTION ---
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
     const dragPlane = new THREE.Plane();
     const intersection = new THREE.Vector3();
 
-    // Invisible physics anchor controlled by the mouse
     const jointBody = new CANNON.Body({ mass: 0 });
     jointBody.collisionFilterGroup = 0;
     jointBody.collisionFilterMask = 0;
@@ -228,7 +250,7 @@
     }
 
     window.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return; // Left click only
+      if (e.button !== 0) return;
       getPointerCoords(e);
 
       raycaster.setFromCamera(mouse, camera);
@@ -243,25 +265,21 @@
         const blockObj = blocks.find(b => b.mesh === selectedMesh);
         const body = blockObj.body;
 
-        // Wake up tower so physics responds immediately
         blocks.forEach(b => b.body.wakeUp());
 
-        // Create a horizontal drag plane at the click height
         dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), hit.point);
-
-        // Position the mouse anchor at the exact click point
         jointBody.position.copy(hit.point);
 
-        // Convert world click point to the block's local coordinates
         const localPivot = new CANNON.Vec3();
         body.pointToLocalFrame(new CANNON.Vec3(hit.point.x, hit.point.y, hit.point.z), localPivot);
 
+        // Capped force (4.5) lets you slide blocks out without violently knocking the tower over
         mouseConstraint = new CANNON.PointToPointConstraint(
           body,
           localPivot,
           jointBody,
           new CANNON.Vec3(0, 0, 0),
-          12 // Max pulling force
+          4.5
         );
         world.addConstraint(mouseConstraint);
       }
@@ -273,7 +291,21 @@
       raycaster.setFromCamera(mouse, camera);
 
       if (raycaster.ray.intersectPlane(dragPlane, intersection)) {
-        jointBody.position.set(intersection.x, intersection.y, intersection.z);
+        // Clamp target pull distance so fast mouse sweeps don't spike tension
+        const dx = intersection.x - jointBody.position.x;
+        const dz = intersection.z - jointBody.position.z;
+        const dist = Math.hypot(dx, dz);
+        const maxStep = 0.35;
+
+        if (dist > maxStep) {
+          const scale = maxStep / dist;
+          jointBody.position.x += dx * scale;
+          jointBody.position.z += dz * scale;
+        } else {
+          jointBody.position.x = intersection.x;
+          jointBody.position.z = intersection.z;
+        }
+        jointBody.position.y = intersection.y;
       }
     });
 
@@ -308,9 +340,8 @@
     function animate() {
       requestAnimationFrame(animate);
 
-      const dt = Math.min(clock.getDelta(), 0.1);
-      // Step physics at 60Hz with substeps for tower stability
-      world.step(1 / 60, dt, 5);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      world.step(1 / 60, dt, 6);
 
       for (const b of blocks) {
         b.mesh.position.copy(b.body.position);
